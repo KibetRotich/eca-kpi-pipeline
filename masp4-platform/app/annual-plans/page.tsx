@@ -42,7 +42,7 @@ export default async function AnnualPlansPage({ searchParams }: { searchParams: 
           <h1>Annual Plans &amp; Budgets</h1>
           <p className={styles.intro}>
             {tab === 'plans'
-              ? 'Project and regional (REC ECA) annual plans and workplans.'
+              ? 'Project and regional (REC ECA) annual plans and budgets.'
               : 'Project and regional budgets and financial plans. Files that hold both a workplan and a budget appear under Plans and Budgets.'}
             {' '}Each file opens in Google Drive; if Drive asks for access, request it from the M&amp;E team.
           </p>
