@@ -61,10 +61,16 @@ export default function TargetsPage() {
   // The embedded Google Sheet (SheetFramework iframe) adds its own entries when a signed-in user clicks
   // inside it, and back() would then rewind the sheet instead of this page — so fall back to going to the
   // grid directly.
+  // history.length is not a reliable check (Chrome stops counting at 50 entries), so if back() did not
+  // leave the project (it rewound the sheet, or did nothing) the grid is opened directly.
   function backToProjects() {
+    const toGrid = () => { window.history.replaceState(null, '', window.location.pathname); setFilterProject('') }
     const nothingAdded = openedAtLength.current === window.history.length
-    if (window.history.state?.project && nothingAdded) window.history.back()   // popstate restores the grid
-    else { window.history.replaceState(null, '', window.location.pathname); setFilterProject('') }
+    if (window.history.state?.project && nothingAdded) {
+      window.history.back()   // popstate restores the grid
+      setTimeout(() => { if (new URLSearchParams(window.location.search).get('project')) toGrid() }, 400)
+    }
+    else toGrid()
     openedAtLength.current = null
   }
 
