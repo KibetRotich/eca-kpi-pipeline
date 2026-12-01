@@ -67,7 +67,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.check.outputs.ready == 'true'
-        run: pip install httpx gspread google-auth
+        run: pip install httpx gspread google-auth requests
 
       - name: Sync framework sheets
         if: steps.check.outputs.ready == 'true'

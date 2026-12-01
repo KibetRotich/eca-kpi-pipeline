@@ -32,7 +32,7 @@ rows) in one run; the error is stored in project_mf_sheets.last_error and the ru
 through with FRAMEWORK_ALLOW_PRUNE=CODE[,CODE] (workflow_dispatch input allow_prune). End-target
 changes are listed as warnings; every change is kept in project_mf_sheet_values_history.
 """
-import os, sys, csv, json, datetime
+import os, sys, csv, json, datetime, time, urllib.parse
 import httpx
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -97,19 +97,54 @@ def to_rows(project_id, header, rows):
     return out
 
 
+# Google allows 60 Sheets read requests per minute per service account. Each tab is one
+# values.get request (gspread's open_by_key + worksheet + get_all_values took 2-3), reads are
+# spaced READ_GAP_S apart, and a 429 / 5xx is retried after a pause instead of skipping the
+# project (Dec 2026: several projects were skipped every night with 429 Quota exceeded).
+READ_GAP_S = 1.1
+RETRY_WAITS_S = (20, 40, 65)
+_session, _client_email, _last_read = None, None, 0.0
+
+
+def _sheets_session():
+    global _session, _client_email
+    if _session is None:
+        from google.oauth2.service_account import Credentials
+        from google.auth.transport.requests import AuthorizedSession
+        raw = os.environ.get("GOOGLE_CREDENTIALS", "").strip()
+        if not raw:
+            raise RuntimeError("GOOGLE_CREDENTIALS not set")
+        info = json.load(open(raw, encoding="utf-8")) if os.path.exists(raw) else json.loads(raw)
+        creds = Credentials.from_service_account_info(info, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
+        _session, _client_email = AuthorizedSession(creds), info.get("client_email")
+    return _session
+
+
 def read_values(sheet_id, tab):
-    import gspread
-    from google.oauth2.service_account import Credentials
-    raw = os.environ.get("GOOGLE_CREDENTIALS", "").strip()
-    if not raw:
-        raise RuntimeError("GOOGLE_CREDENTIALS not set")
-    info = json.load(open(raw, encoding="utf-8")) if os.path.exists(raw) else json.loads(raw)
-    creds = Credentials.from_service_account_info(info, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
-    try:
-        values = gspread.authorize(creds).open_by_key(sheet_id).worksheet(tab).get_all_values()
-    except Exception as e:
-        raise RuntimeError(f"{type(e).__name__}: {str(e)[:150]} — share the sheet (Viewer) with {info.get('client_email')}")
-    return values
+    """All values of one tab as displayed (like gspread get_all_values): a list of equal-length rows."""
+    global _last_read
+    session = _sheets_session()
+    rng = urllib.parse.quote("'" + tab.replace("'", "''") + "'", safe="")
+    api = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/{rng}"
+    for attempt in range(len(RETRY_WAITS_S) + 1):
+        time.sleep(max(0.0, _last_read + READ_GAP_S - time.monotonic()))
+        _last_read = time.monotonic()
+        try:
+            r = session.get(api, params={"valueRenderOption": "FORMATTED_VALUE"}, timeout=60)
+        except Exception as e:                                   # network error: retry like a 5xx
+            status, detail = None, f"{type(e).__name__}: {str(e)[:150]}"
+        else:
+            if r.ok:
+                values = r.json().get("values", [])
+                width = max((len(row) for row in values), default=0)
+                return [[str(v) for v in row] + [""] * (width - len(row)) for row in values]
+            status, detail = r.status_code, f"[{r.status_code}] {r.text[:150]}"
+        if (status is None or status == 429 or status >= 500) and attempt < len(RETRY_WAITS_S):
+            print(f"  {detail[:80]} — retrying {tab!r} in {RETRY_WAITS_S[attempt]}s")
+            time.sleep(RETRY_WAITS_S[attempt])
+            continue
+        hint = f" — share the sheet (Viewer) with {_client_email}" if status in (403, 404) else ""
+        raise RuntimeError(f"APIError: {detail}{hint}")
 
 
 def read_sheet(sheet_id, tab):
